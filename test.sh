@@ -72,3 +72,57 @@ for format in clash singbox; do
   curl --noproxy '*' -kfsS "https://127.0.0.1:8443/secret/$format" | python3 -c 'import json,sys,os; d=json.load(sys.stdin); assert ([p["port"] for p in d["proxies"]] if "proxies" in d else [p["server_port"] for p in d["outbounds"][1:]])==[int(os.environ["testport"]),443]'
 done
 echo 'Port tests passed'
+# Exercise the CLI in a sandbox, including the service restart failure path.
+kill "$pid"
+wait "$pid" || true
+pid=
+base=$PWD
+cat > systemctl <<'MOCK'
+#!/bin/sh
+if [ -f fail ]; then rm fail; exit 1; fi
+echo "$*" >> actions
+if [ "$1" = is-active ]; then echo active; fi
+MOCK
+chmod +x systemctl
+render 192.0.2.1 12345678-1234-1234-1234-123456789abc secret 23456
+(sed 's/192.0.2.1/192.0.2.2/g' link; sed 's/192.0.2.1/192.0.2.3/g' link) | merge >/dev/null
+cp web/secret previous
+touch fail
+if (reset_credentials) 2>/dev/null; then exit 1; fi
+cmp previous web/secret
+[[ $(address clash) == https://192.0.2.1:8443/secret/clash ]]
+reset_credentials
+[[ ! -f web/secret && $(address sub) != */secret ]]
+python3 - <<'PY'
+import base64,json,pathlib
+from pathlib import Path
+new=base64.b64decode((Path('web')/Path(Path('sub').read_text().strip()).name).read_bytes()).decode().splitlines()
+old=base64.b64decode(Path('previous').read_bytes()).decode().splitlines()
+assert len(new)==3 and old[1:]==new[1:] and new[0]!=old[0]
+assert new[0]==Path('link').read_text().strip()
+assert json.load(open('config.json'))['inbounds'][0]['settings']['clients'][0]['id'] in new[0]
+PY
+python3 serve.py &
+pid=$!
+sleep 1
+[[ $(curl --noproxy '*' -ks -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/secret/clash) == 404 ]]
+curl --noproxy '*' -kfsS "https://127.0.0.1:8443/$(basename "$(cat sub)")/clash" | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["proxies"])==3'
+node_status | grep '剩余'
+qrencode() { cat; }
+for mode in clash singbox sub link; do [[ $(qr "$mode") == "$(address "$mode")" ]]; done
+[[ $(info | grep -c https) == 3 ]]
+# Redirect every absolute deletion path to disposable fixtures.
+mkdir -p sandbox/{units,bin,node}
+touch sandbox/units/{xray-node.service,xray-sub.service,xray-renew.service,xray-renew.timer,unrelated}
+touch sandbox/bin/xray-node sandbox/node/{config.json,serve.py,xray}
+chmod +x sandbox/node/xray
+sed -e 's|/etc/systemd/system/|sandbox/units/|g' -e 's|/usr/local/bin/|sandbox/bin/|g' node.sh > sandbox/test-node
+source sandbox/test-node
+base=$PWD/sandbox/node
+id() { return 1; }
+userdel() { exit 1; }
+uninstall_node <<< no
+[[ -d $base ]]
+uninstall_node --yes
+[[ ! -e $base && ! -e sandbox/bin/xray-node && -f sandbox/units/unrelated && ! -f sandbox/units/xray-sub.service ]]
+echo 'Reset, QR input, status and sandbox uninstall passed'

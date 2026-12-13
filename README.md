@@ -28,7 +28,35 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/ma
 
 查看订阅用 sudo xray-node sub，查看单节点用 sudo xray-node link。链接等同于密码。客户端需支持 Base64 格式的 VLESS URI 列表，开启 TLS 和证书验证。
 
-可选合并。在本机配置好三台服务器的 SSH 别名 A、B、C 和免交互 sudo 后执行以下一行。A 会保存所有节点凭据，更新节点后需重新合并。
+## 已安装节点升级
+
+在每台旧节点的 root 终端运行。只更新管理脚本并补装 qrencode，保留 Xray、端口、凭据和订阅。
+
+```bash
+f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/main/node.sh -o "$f" && bash "$f" upgrade && rm -f "$f"
+```
+
+| 命令 | 用途 |
+|---|---|
+| xray-node info | 查看通用、Clash 和 sing-box 地址，安装完成后也会显示 |
+| xray-node qr | 在终端本地生成 Clash 订阅二维码 |
+| xray-node qr singbox | 显示 sing-box 配置二维码，可将 singbox 换成 sub 或 link |
+| xray-node status | 检查服务、定时器、端口、节点数和本地证书有效期，不显示密钥 |
+| xray-node reset | 轮换本机 UUID 和订阅密钥并短暂重启，保留合并的外部节点。旧链接失效，所有客户端需重新导入 |
+| xray-node uninstall | 输入 DELETE 确认后删除本机服务、程序、专用用户和 /opt/xray-node 全部配置。保留系统依赖和 /etc/letsencrypt，--yes 跳过确认 |
+
+二维码包含访问凭据，请勿分享截图。扫码导入需要客户端支持对应格式。
+
+## 合并三台节点
+
+1. 选一台可信节点 A 保存订阅。若 A 的旧地址已泄露，先执行 `xray-node reset`。
+2. 在 B、C 分别运行 `xray-node link`，各取一条完整的 vless:// 链接。
+3. 在 A 的交互终端运行 `xray-node merge`，依次粘贴 B 和 C 的链接，每条按一次回车。输入时不回显。每次合并会替换原来的外部节点列表。
+4. 在 A 用 `xray-node status` 确认节点数为 3。手机导入 A 的 Clash 地址，NAS 使用 A 的 sing-box 地址。已订阅 A 且地址未变时刷新即可。
+
+A 保存三个节点的凭据，客户端直接连接所选节点。B 或 C 改端口或重置后，需要重新合并。如果曾泄露合并订阅的内容，三台都要重置。仅支持本脚本生成的不同 IPv4 节点。
+
+也可以用 SSH 自动合并。在本机配置好三台服务器的 SSH 别名 A、B、C 和免交互 sudo 后执行以下一行。A 会保存所有节点凭据，更新节点后需重新合并。
 
     b=$(ssh B sudo -n xray-node link) && c=$(ssh C sudo -n xray-node link) && printf '%s\n' "$b" "$c" | ssh A sudo -n xray-node merge
 
@@ -43,4 +71,4 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/ma
 | xray-node singbox | sing-box JSON 配置地址，默认监听本机 127.0.0.1 的 7890 端口 |
 | xray-node link | 单条 vless 链接 |
 
-后两项是完整配置，建议新建配置导入，以免替换已有规则。NAS 上的本机代理只供该网络命名空间内的应用使用。合并后在 A 上重新查看对应地址即可。订阅口令和 UUID 仅在服务器生成，请勿上传或分享。
+Clash 和 sing-box 是完整配置，建议新建配置导入，以免替换已有规则。NAS 上的本机代理只供该网络命名空间内的应用使用。合并后在 A 上重新查看对应地址即可。订阅口令和 UUID 仅在服务器生成，请勿上传或分享。

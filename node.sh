@@ -111,10 +111,15 @@ merge() (
   { cat link; cat; } | awk '!seen[$0]++' > "$tmp"
   grep -Evq '^vless://[a-f0-9-]{36}@[0-9.]+:[1-9][0-9]{0,4}\?encryption=none&security=tls&type=tcp#[0-9.]+$' "$tmp" && exit 1
   python3 - "$tmp" <<'PY'
-import sys, urllib.parse
+import sys, urllib.parse, ipaddress, uuid
+seen = set()
 for line in open(sys.argv[1]):
-    if not urllib.parse.urlsplit(line).port:
-        sys.exit(1)
+    u = urllib.parse.urlsplit(line.strip())
+    if not u.port or u.hostname in seen or u.hostname != u.fragment:
+        sys.exit("节点地址重复或无效，请检查后重新合并")
+    ipaddress.IPv4Address(u.hostname)
+    uuid.UUID(u.username)
+    seen.add(u.hostname)
 PY
   base64 < "$tmp" | tr -d '\n' > "$tmp.out"
   chmod 644 "$tmp.out"
@@ -161,12 +166,138 @@ install_options() {
     contact=(-m "$email")
   fi
 }
+address() {
+  case "$1" in
+    sub|link) cat "$base/$1" ;;
+    clash|singbox) echo "$(cat "$base/sub")/$1" ;;
+    *) echo '可选 clash、singbox、sub、link' >&2; return 2 ;;
+  esac
+}
+info() {
+  printf '通用订阅  %s\nClash     %s\nsing-box  %s\n' "$(address sub)" "$(address clash)" "$(address singbox)"
+}
+qr() {
+  local value
+  value=$(address "${1:-clash}") || return
+  printf '%s' "$value" | qrencode -t ANSIUTF8 -o -
+}
+node_status() {
+  local unit
+  for unit in xray-node.service xray-sub.service xray-renew.timer; do
+    printf '%s  ' "$unit"
+    systemctl is-active "$unit" || true
+  done
+  python3 - <<'PY'
+import base64, json, ssl, subprocess, time
+from pathlib import Path
+port = json.loads(Path('config.json').read_text())['inbounds'][0]['port']
+feed = Path('web') / Path(Path('sub').read_text().strip()).name
+print('VLESS TCP',port,'  订阅节点数',len(base64.b64decode(feed.read_bytes()).splitlines()))
+expiry = subprocess.check_output(['openssl','x509','-in','fullchain.pem','-noout','-enddate'],text=True).strip().split('=',1)[1]
+seconds = int(ssl.cert_time_to_seconds(expiry)-time.time())
+print('证书到期',expiry)
+if seconds <= 0:
+    raise SystemExit('证书已过期')
+print(f'剩余 {seconds//86400} 天 {seconds//3600%24} 小时 {seconds//60%60} 分钟')
+PY
+}
+reset_credentials() {
+  python3 - <<'PY'
+import base64, json, os, secrets, sys, subprocess, tempfile, time, uuid
+from pathlib import Path
+cfg, link, sub = map(Path, ('config.json','link','sub'))
+old_url = sub.read_text().strip()
+feed = Path('web') / old_url.rsplit('/',1)[1]
+newfeed = feed.with_name(secrets.token_hex(32))
+data = json.loads(cfg.read_bytes())
+client = data['inbounds'][0]['settings']['clients'][0]
+old = link.read_text().strip()
+uid = str(uuid.uuid4())
+new = old.replace('vless://'+client['id']+'@','vless://'+uid+'@',1)
+lines = base64.b64decode(feed.read_bytes(),validate=True).decode().splitlines()
+if new == old or lines.count(old) != 1:
+    sys.exit('本机节点与订阅不一致')
+client['id'] = uid
+lines[lines.index(old)] = new
+updates = {cfg:json.dumps(data),link:new+'\n',sub:old_url.rsplit('/',1)[0]+'/'+newfeed.name+'\n',
+           feed:base64.b64encode(('\n'.join(lines)+'\n').encode()).decode()}
+def restart():
+    subprocess.run(['systemctl','restart','xray-node','xray-sub'],check=True)
+    time.sleep(1)
+    for unit in ('xray-node','xray-sub'):
+        subprocess.run(['systemctl','is-active','--quiet',unit],check=True)
+with tempfile.TemporaryDirectory(dir='.') as tmp:
+    root = Path(tmp)
+    for path,text in updates.items():
+        os.link(path,root/(path.name+'.bak'))
+        staged = root/path.name
+        staged.write_text(text)
+        stat = path.stat()
+        os.chown(staged,stat.st_uid,stat.st_gid)
+        staged.chmod(stat.st_mode & 0o777)
+    subprocess.run(['./xray','run','-test','-c',str(root/cfg.name)],check=True)
+    try:
+        # Remove the old endpoint before introducing new credentials.
+        feed.unlink()
+        for dest in updates:
+            os.replace(root/dest.name,newfeed if dest == feed else dest)
+        restart()
+    except BaseException:
+        newfeed.unlink(missing_ok=True)
+        for dest in updates:
+            os.replace(root/(dest.name+'.bak'),dest)
+        restart()
+        raise
+PY
+}
+uninstall_node() {
+  local answer
+  [[ -f "$base/config.json" && -f "$base/serve.py" && -x "$base/xray" ]] || return 1
+  if [[ ${1:-} != --yes ]]; then
+    read -r -p '删除本机节点、订阅和配置？输入 DELETE 确认 ' answer
+    [[ $answer == DELETE ]] || { echo 已取消; return 0; }
+  fi
+  systemctl disable --now xray-renew.timer
+  systemctl stop xray-renew.service
+  systemctl disable --now xray-node.service xray-sub.service
+  rm -f /etc/systemd/system/{xray-node.service,xray-sub.service,xray-renew.service,xray-renew.timer}
+  systemctl daemon-reload
+  if id xraynode >/dev/null 2>&1; then userdel xraynode; fi
+  rm -rf -- "$base"
+  rm -f /usr/local/bin/xray-node
+  echo '卸载完成。保留 /etc/letsencrypt 中的证书和系统依赖。'
+}
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 case ${1:-} in
- clash|singbox) echo "$(cat "$base/sub")/$1"; exit ;;
- link|sub) cat "$base/$1"; exit ;;
+ upgrade)
+  [[ $EUID == 0 && -f "$base/config.json" && -f "$base/sub" ]] || exit 1
+  if ! command -v qrencode >/dev/null; then
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y qrencode
+  fi
+  install -m 700 "$0" /usr/local/bin/xray-node.new
+  mv -f /usr/local/bin/xray-node.new /usr/local/bin/xray-node
+  echo '管理命令已更新，原节点和订阅不变'
+  exit ;;
+ clash|singbox|link|sub) address "$1"; exit ;;
+ info) info; exit ;;
+ qr) qr "${2:-clash}"; exit ;;
+ status) cd "$base"; node_status; exit ;;
+ reset) cd "$base"; reset_credentials; info; exit ;;
+ uninstall) uninstall_node "${2:-}"; exit ;;
  port) cd "$base"; change_port "${2:?用法 xray-node port 23456}"; exit ;;
- merge) cd "$base"; merge; exit ;;
+ merge)
+  cd "$base"
+  if [[ -t 0 ]]; then
+    read -rsp '粘贴 B 的 vless:// 链接并回车（隐藏输入） ' b; echo
+    read -rsp '粘贴 C 的 vless:// 链接并回车（隐藏输入） ' c; echo
+    [[ -n $b && -n $c && $b != "$c" && $b != "$(cat link)" && $c != "$(cat link)" ]] || { echo '需要两个不同的外部节点'; exit 1; }
+    printf '%s\n' "$b" "$c" | merge >/dev/null
+    info
+  else
+    merge
+  fi
+  exit ;;
  renew)
   cd "$base"
   venv/bin/certbot renew --cert-name xray-node -q
@@ -182,7 +313,7 @@ case ${1:-} in
   fi
   exit ;;
  install) ;;
- *) echo 'Usage: node.sh install [--port N] [IPv4] [email] | link | sub | clash | singbox | merge'; exit 2 ;;
+ *) echo 'Usage: node.sh install [--port N] [IPv4] [email] | link | sub | clash | singbox | merge | info | qr | status | reset | port N | upgrade | uninstall'; exit 2 ;;
 esac
 [[ $EUID == 0 && ! -e $base ]] || { echo 'Requires root and unused /opt/xray-node'; exit 1; }
 shift
@@ -208,7 +339,7 @@ esac
 umask 022
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3-venv curl unzip ca-certificates openssl
+apt-get install -y python3-venv curl unzip ca-certificates openssl qrencode
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -320,4 +451,4 @@ systemctl enable xray-node xray-sub
 systemctl enable --now xray-renew.timer
 xray-node renew
 echo "VLESS TCP $port，请在防火墙和安全组放行 TCP 80、8443、$port"
-cat sub
+info
