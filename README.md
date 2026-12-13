@@ -15,3 +15,20 @@
 每 6 小时检查续期，证书变化时重启两个服务，连接会短暂中断。查看状态用 systemctl status xray-node xray-sub xray-renew.timer 和 journalctl -u xray-renew。上线后用 curl -fsS 检查订阅地址，勿关闭证书验证。检查 443 用 openssl s_client -connect IP:443 -verify_ip IP -verify_return_error，替换两处 IP。
 
 本地测试用 bash test.sh。历史安装脚本审查见 [AUDIT.md](AUDIT.md)。
+
+## Debian 12 一键安装
+
+在每台新服务器的 root 终端运行，先把 IP 和邮箱替换为实际值。要求已安装 curl、python3，执行即表示同意 Let's Encrypt 服务条款。
+
+```bash
+f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/main/node.sh -o "$f" && bash "$f" install 你的公网IPv4 你的邮箱 && rm -f "$f"
+```
+
+| 命令 | 输出 |
+|---|---|
+| xray-node sub | 通用 Base64 VLESS 订阅 |
+| xray-node clash | Clash Meta / Mihomo 配置地址，使用 JSON 兼容的 YAML 语法 |
+| xray-node singbox | sing-box JSON 配置地址，默认监听本机 127.0.0.1 的 7890 端口 |
+| xray-node link | 单条 vless 链接 |
+
+后两项是完整配置，建议新建配置导入，以免替换已有规则。NAS 上的本机代理只供该网络命名空间内的应用使用。合并后在 A 上重新查看对应地址即可。订阅口令和 UUID 仅在服务器生成，请勿上传或分享。

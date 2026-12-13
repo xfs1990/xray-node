@@ -14,3 +14,5 @@ sleep 1
 curl --noproxy '*' -kfsS https://127.0.0.1:8443/secret | python3 -c 'import base64,sys,json; assert len(set(base64.b64decode(sys.stdin.read()).splitlines()))==3; assert json.load(open("config.json"))["inbounds"][0]["streamSettings"]["security"]=="tls"'
 [[ $(curl --noproxy '*' -ks -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/wrong) == 404 ]]
 echo PASS
+curl --noproxy '*' -kfsS https://127.0.0.1:8443/secret/clash | python3 -c 'import json,sys; p=json.load(sys.stdin)["proxies"]; assert len(p)==3 and all(i["tls"] and not i["skip-cert-verify"] for i in p)'
+curl --noproxy '*' -kfsS https://127.0.0.1:8443/secret/singbox | python3 -c 'import json,sys; p=json.load(sys.stdin)["outbounds"]; assert len(p)==4 and all(i["tls"]["enabled"] for i in p[1:])'

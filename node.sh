@@ -31,6 +31,7 @@ merge() (
 )
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 case ${1:-} in
+ clash|singbox) echo "$(cat "$base/sub")/$1"; exit ;;
  link|sub) cat "$base/$1"; exit ;;
  merge) cd "$base"; merge; exit ;;
  renew)
@@ -92,13 +93,39 @@ chmod 640 config.json
 chmod 750 web
 chmod 644 web/*
 cat > serve.py <<'PY'
-import http.server, ssl, pathlib
+import http.server, ssl, pathlib, base64, json, urllib.parse
+
+def subscription(fmt):
+    data = file.read_bytes()
+    if not fmt:
+        return data
+    proxies = []
+    for line in base64.b64decode(data).decode().splitlines():
+        u = urllib.parse.urlsplit(line)
+        name = u.hostname
+        if fmt == '/clash':
+            proxies.append(dict(name=name, type='vless', server=name, port=u.port,
+                                uuid=u.username, tls=True, network='tcp', udp=True,
+                                servername=name, **{'skip-cert-verify':False}))
+        else:
+            proxies.append(dict(tag=name, type='vless', server=name, server_port=u.port,
+                                uuid=u.username, tls=dict(enabled=True, server_name=name)))
+    if fmt == '/clash':
+        config = {'mixed-port':7890,'allow-lan':False,'mode':'rule','proxies':proxies,
+                  'proxy-groups':[dict(name='Nodes',type='select',proxies=[p['name'] for p in proxies])],
+                  'rules':['MATCH,Nodes']}
+    else:
+        config = dict(inbounds=[dict(type='mixed',listen='127.0.0.1',listen_port=7890)],
+                      outbounds=[dict(type='selector',tag='nodes',outbounds=[p['tag'] for p in proxies])] + proxies,
+                      route=dict(final='nodes'))
+    return json.dumps(config,indent=2).encode()
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def do_GET(self):
-        if self.path != path:
+        if self.path not in (path, path+'/clash', path+'/singbox'):
             return self.send_error(404)
-        data=file.read_bytes()
+        data=subscription(self.path[len(path):])
         self.send_response(200)
         self.send_header("Cache-Control","no-store")
         self.send_header("Content-Type","text/plain")
