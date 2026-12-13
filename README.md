@@ -1,6 +1,6 @@
 # xray-node
 
-适用于独立的 Debian 12 或 Ubuntu 24.04 服务器，需 Python 3、systemd、固定公网 IPv4、amd64 或 arm64。预留 TCP 80 给证书验证、443 给 VLESS TLS、8443 给 HTTPS 订阅。先确认没有旧服务占用这些端口。脚本不会修改防火墙。
+适用于独立的 Debian 12 或 Ubuntu 24.04 服务器，需 Python 3、systemd、固定公网 IPv4、amd64 或 arm64。预留 TCP 80 给证书验证、自选端口（默认 443）给 VLESS TLS、8自选端口（默认 443）给 HTTPS 订阅。先确认没有旧服务占用这些端口。脚本不会修改防火墙。
 
 ## Debian 12 一键安装
 
@@ -9,6 +9,14 @@
 ```bash
 f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/main/node.sh -o "$f" && bash "$f" install && rm -f "$f"
 ```
+
+自定义 VLESS 入站端口（示例 23456），请在防火墙和安全组放行所选 TCP 端口。80 和 8443 仍需保留。若 443 不用于其他服务，无需放行。
+
+```bash
+f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/main/node.sh -o "$f" && bash "$f" install --port 23456 && rm -f "$f"
+```
+
+安装后用 `sudo xray-node port 23456` 修改。服务会短暂重启，UUID 和订阅地址保持不变。刷新客户端订阅即可。如果其他服务器合并过该节点，请在那边重新合并。旧版可下载新版 node.sh 后用 `sudo bash node.sh port 23456`，无需重装。
 
 默认使用路由选出的本机公网 IPv4。若无公网地址，依次尝试通过 api.ipify.org 和 checkip.amazonaws.com 查询出口 IPv4。多 IP 或 NAT 环境请核实该地址能接收入站连接。默认无邮箱注册，可使用 `bash node.sh install me@example.org`，或 `bash node.sh install 公网IPv4 [邮箱]` 手动指定。
 
@@ -22,7 +30,7 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/ma
 
     b=$(ssh B sudo -n xray-node link) && c=$(ssh C sudo -n xray-node link) && printf '%s\n' "$b" "$c" | ssh A sudo -n xray-node merge
 
-每 6 小时检查续期，证书变化时重启两个服务，连接会短暂中断。查看状态用 systemctl status xray-node xray-sub xray-renew.timer 和 journalctl -u xray-renew。上线后用 curl -fsS 检查订阅地址，勿关闭证书验证。检查 443 用 openssl s_client -connect IP:443 -verify_ip IP -verify_return_error，替换两处 IP。
+每 6 小时检查续期，证书变化时重启两个服务，连接会短暂中断。查看状态用 systemctl status xray-node xray-sub xray-renew.timer 和 journalctl -u xray-renew。上线后用 curl -fsS 检查订阅地址，勿关闭证书验证。检查 TLS 用 openssl s_client -connect IP:PORT -verify_ip IP -verify_return_error，替换 IP 和 PORT。
 
 本地测试用 bash test.sh。历史安装脚本审查见 [AUDIT.md](AUDIT.md)。
 

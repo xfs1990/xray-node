@@ -30,3 +30,30 @@ install_options
 curl() { return 1; }
 if install_options 2>/dev/null || install_options 127.0.0.1 2>/dev/null; then exit 1; fi
 echo 'IP and email tests passed'
+for invalid in 0 80 8443 65536 001 bad; do
+  if validate_port "$invalid" 2>/dev/null; then exit 1; fi
+done
+unset -f curl
+render 192.0.2.1 12345678-1234-1234-1234-123456789abc secret 23456
+grep -q ':23456?' link
+sed 's/192.0.2.1/192.0.2.2/g;s/:23456?/:443?/' link | (merge)
+printf '#!/bin/sh\nexit 0\n' > xray
+cat > systemctl <<'MOCK'
+#!/bin/sh
+if [ -f fail ]; then rm fail; exit 1; fi
+if grep -q '"port":23456' config.json; then exit 0; fi
+python3 -c 'import socket,sys;s=socket.socket();s.bind(("127.0.0.1",int(sys.argv[1])));s.listen();s.accept()' "$testport" &
+MOCK
+chmod +x xray systemctl
+export PATH="$PWD:$PATH"
+export testport=$(python3 -c 'import socket;s=socket.socket();s.bind(("",0));print(s.getsockname()[1])')
+touch fail
+if change_port "$testport" 2>/dev/null; then exit 1; fi
+grep -q '"port":23456' config.json
+[[ ! -f fail ]]
+change_port "$testport"
+grep -q ":$testport?" link
+for format in clash singbox; do
+  curl --noproxy '*' -kfsS "https://127.0.0.1:8443/secret/$format" | python3 -c 'import json,sys,os; d=json.load(sys.stdin); assert ([p["port"] for p in d["proxies"]] if "proxies" in d else [p["server_port"] for p in d["outbounds"][1:]])==[int(os.environ["testport"]),443]'
+done
+echo 'Port tests passed'

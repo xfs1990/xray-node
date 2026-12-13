@@ -3,14 +3,77 @@ set -euo pipefail
 umask 077
 base=/opt/xray-node
 live=/etc/letsencrypt/live/xray-node
+validate_port() {
+  [[ $1 =~ ^[1-9][0-9]{0,4}$ && $1 -le 65535 && $1 != 80 && $1 != 8443 ]] ||
+    { echo 'VLESS 端口须为 1–65535，不能使用 80 或 8443' >&2; return 1; }
+}
+change_port() {
+  validate_port "$1"
+  python3 - "$1" <<'PY'
+import base64, json, os, socket, subprocess, sys, tempfile, time
+from pathlib import Path
+port = int(sys.argv[1])
+config, link = Path('config.json'), Path('link')
+feed = Path('web') / Path(Path('sub').read_text().strip()).name
+cfg = json.loads(config.read_bytes())
+inbound = cfg['inbounds'][0]
+old = inbound['port']
+if old == port:
+    print('VLESS TCP', port)
+    sys.exit()
+with socket.socket() as sock:
+    sock.bind(('',port))
+inbound['port'] = port
+before = link.read_bytes().strip()
+after = before.replace(f':{old}?'.encode(), f':{port}?'.encode(), 1)
+lines = base64.b64decode(feed.read_bytes(),validate=True).splitlines()
+if before == after or before not in lines:
+    sys.exit('节点与订阅不一致，已取消')
+lines[lines.index(before)] = after
+changes = {config:json.dumps(cfg).encode(), link:after+b'\n',
+           feed:base64.b64encode(b'\n'.join(lines)+b'\n')}
+def restart():
+    subprocess.run(['systemctl','restart','xray-node'],check=True)
+with tempfile.TemporaryDirectory(dir='.') as tmp:
+    for dest,data in changes.items():
+        staged = Path(tmp)/dest.name
+        staged.write_bytes(data)
+        stat = dest.stat()
+        os.chown(staged,stat.st_uid,stat.st_gid)
+        staged.chmod(stat.st_mode & 0o777)
+        os.link(dest,Path(tmp)/(dest.name+'.old'))
+    subprocess.run(['./xray','run','-test','-c',str(Path(tmp)/config.name)],check=True)
+    try:
+        os.replace(Path(tmp)/config.name,config)
+        restart()
+        for _ in range(50):
+            try:
+                with socket.create_connection(('127.0.0.1',port),timeout=.3):
+                    break
+            except OSError:
+                time.sleep(.1)
+        else:
+            raise RuntimeError('新端口未监听')
+        for dest in (link,feed):
+            os.replace(Path(tmp)/dest.name,dest)
+    except BaseException:
+        for dest in changes:
+            backup = Path(tmp)/(dest.name+'.old')
+            if not backup.samefile(dest):
+                os.replace(backup,dest)
+        restart()
+        raise
+print('VLESS TCP', port, '请刷新订阅')
+PY
+}
 render() {
-  local ip=$1 id=$2 token=$3
+  local ip=$1 id=$2 token=$3 port=${4:-443}
   mkdir -p web
-  echo "vless://$id@$ip:443?encryption=none&security=tls&type=tcp#$ip" > link
+  echo "vless://$id@$ip:$port?encryption=none&security=tls&type=tcp#$ip" > link
   echo "https://$ip:8443/$token" > sub
   base64 < link | tr -d '\n' > "web/$token"
   cat > config.json <<JSON
-{"inbounds":[{"listen":"0.0.0.0","port":443,"protocol":"vless",
+{"inbounds":[{"listen":"0.0.0.0","port":$port,"protocol":"vless",
 "settings":{"clients":[{"id":"$id"}],"decryption":"none"},
 "streamSettings":{"network":"tcp","security":"tls","tlsSettings":{
 "minVersion":"1.2","certificates":[{"certificateFile":"$base/fullchain.pem","keyFile":"$base/privkey.pem"}]}}}],
@@ -23,7 +86,13 @@ merge() (
   tmp=$(mktemp .merge.XXXXXX)
   trap 'rm -f "$tmp" "$tmp.out"' EXIT
   { cat link; cat; } | awk '!seen[$0]++' > "$tmp"
-  grep -Evq '^vless://[a-f0-9-]{36}@[0-9.]+:443\?encryption=none&security=tls&type=tcp#[0-9.]+$' "$tmp" && exit 1
+  grep -Evq '^vless://[a-f0-9-]{36}@[0-9.]+:[1-9][0-9]{0,4}\?encryption=none&security=tls&type=tcp#[0-9.]+$' "$tmp" && exit 1
+  python3 - "$tmp" <<'PY'
+import sys, urllib.parse
+for line in open(sys.argv[1]):
+    if not urllib.parse.urlsplit(line).port:
+        sys.exit(1)
+PY
   base64 < "$tmp" | tr -d '\n' > "$tmp.out"
   chmod 644 "$tmp.out"
   mv "$tmp.out" "web/$token"
@@ -73,6 +142,7 @@ install_options() {
 case ${1:-} in
  clash|singbox) echo "$(cat "$base/sub")/$1"; exit ;;
  link|sub) cat "$base/$1"; exit ;;
+ port) cd "$base"; change_port "${2:?用法 xray-node port 23456}"; exit ;;
  merge) cd "$base"; merge; exit ;;
  renew)
   cd "$base"
@@ -89,16 +159,22 @@ case ${1:-} in
   fi
   exit ;;
  install) ;;
- *) echo 'Usage: node.sh install [IPv4] [email] | link | sub | clash | singbox | merge'; exit 2 ;;
+ *) echo 'Usage: node.sh install [--port N] [IPv4] [email] | link | sub | clash | singbox | merge'; exit 2 ;;
 esac
 [[ $EUID == 0 && ! -e $base ]] || { echo 'Requires root and unused /opt/xray-node'; exit 1; }
 shift
+port=443
+if [[ ${1:-} == --port ]]; then
+  port=${2:?缺少端口号}
+  validate_port "$port"
+  shift 2
+fi
 [[ $# -le 2 ]] || exit 2
 install_options "$@"
 echo "公网 IPv4: $ip"
-python3 - <<'PY'
-import socket
-for port in (80,443,8443):
+python3 - "$port" <<'PY'
+import socket, sys
+for port in (80,int(sys.argv[1]),8443):
     with socket.socket() as s: s.bind(("",port))
 PY
 case $(uname -m) in
@@ -128,7 +204,7 @@ cd "$base"
 
 unzip -p "$work/core.zip" xray > xray
 chmod 755 xray
-render "$ip" "$(cat /proc/sys/kernel/random/uuid)" "$(openssl rand -hex 32)"
+render "$ip" "$(cat /proc/sys/kernel/random/uuid)" "$(openssl rand -hex 32)" "$port"
 chgrp xraynode config.json web
 chmod 640 config.json
 chmod 750 web
