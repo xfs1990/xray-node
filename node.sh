@@ -327,6 +327,19 @@ qr() {
   value=$(address "${1:-clash}") || return
   printf '%s' "$value" | qrencode -t ANSIUTF8 -o -
 }
+show_node() {
+  local url
+  url=$(address sub)
+  echo '以下链接和二维码含访问凭据，请勿公开或转发截图。'
+  printf '\n本机 VLESS 单节点\n%s\n\n' "$(address link)"
+  info
+  printf '\n本机 Clash 订阅二维码（仅订阅 A 的用户无需扫描）\n'
+  qr clash || echo '二维码生成失败，可用 xray-node qr 重试。' >&2
+  printf '\n再次查看请运行 xray-node info\n'
+  echo '加入其他节点的订阅：复制最后一行到 A 执行，然后刷新 A 的订阅。'
+  echo '命令含密钥，可能留在历史中。也可在 A 运行 xray-node add 后粘贴通用订阅地址。'
+  printf "xray-node add '%s'\n" "$url"
+}
 node_status() {
   local unit
   for unit in xray-node.service xray-sub.service xray-renew.timer; do
@@ -426,10 +439,10 @@ case ${1:-} in
   echo '管理命令已更新，原节点和订阅不变'
   exit ;;
  clash|singbox|link|sub) address "$1"; exit ;;
- info) info; exit ;;
+ info) show_node; exit ;;
  qr) qr "${2:-clash}"; exit ;;
  status) cd "$base"; node_status; exit ;;
- reset) cd "$base"; reset_credentials; info; exit ;;
+ reset) cd "$base"; reset_credentials; show_node; exit ;;
  uninstall) uninstall_node "${2:-}"; exit ;;
  port) cd "$base"; change_port "${2:?用法 xray-node port 23456}"; exit ;;
  join) join_code join; exit ;;
@@ -600,4 +613,4 @@ systemctl enable xray-node xray-sub
 systemctl enable --now xray-renew.timer
 xray-node renew
 echo "VLESS TCP $port，请在防火墙和安全组放行 TCP 80、8443、$port"
-info
+show_node

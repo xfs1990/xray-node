@@ -10,7 +10,9 @@
 f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/main/node.sh -o "$f" && bash "$f" install && rm -f "$f"
 ```
 
-安装结束会显示实际端口，只需放行选中的端口和 80、8443，无需开放整个范围。重启或续期不会改变端口。指定端口不可用时安装会停止。
+安装结束会显示实际端口、本机 VLESS 链接、三种订阅地址和 Clash 订阅二维码。最后一行是给其他节点执行的 `xray-node add` 命令。再次查看用 `xray-node info`。输出含凭据，请勿分享截图。
+
+只需放行选中的端口和 80、8443，无需开放整个范围。重启或续期不会改变端口。指定端口不可用时安装会停止。
 
 自定义 VLESS 入站端口（示例 23456），请在防火墙和安全组放行所选 TCP 端口。80 和 8443 仍需保留。若 443 不用于其他服务，无需放行。
 
@@ -38,7 +40,7 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/ma
 
 | 命令 | 用途 |
 |---|---|
-| xray-node info | 查看通用、Clash 和 sing-box 地址，安装完成后也会显示 |
+| xray-node info | 重新显示安装结果，包括链接、Clash 二维码和加入命令 |
 | xray-node qr | 在终端本地生成 Clash 订阅二维码 |
 | xray-node qr singbox | 显示 sing-box 配置二维码，可将 singbox 换成 sub 或 link |
 | xray-node status | 检查服务、定时器、端口、节点数和本地证书有效期，不显示密钥 |
@@ -49,7 +51,9 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/ma
 
 ## 逐台加入订阅（推荐）
 
-只需升级保存订阅的 A。在 B 和 C 分别运行 `xray-node sub` 获取完整通用地址。在 A 运行 `xray-node add`，粘贴 B 的地址后回车，输入时不回显。再运行一次加入 C。也支持 `xray-node add '完整通用地址'`，但地址可能留在命令历史里。
+如果 A 已支持 HTTPS 地址导入，无需升级。新装 B、C 后，将各自输出的最后一行分别复制到 A 执行，再刷新 A 的订阅。无需扫描 B、C 的二维码。
+
+如果不希望地址留在命令历史中，可使用隐藏输入。在 B 和 C 分别运行 `xray-node sub` 获取完整通用地址。在 A 运行 `xray-node add`，粘贴 B 的地址后回车，输入时不回显。再运行一次加入 C。也支持 `xray-node add '完整通用地址'`，但地址可能留在命令历史里。
 
 仅支持本项目的 HTTPS 公网 IPv4 地址，端口 8443，路径为 64 位十六进制密钥，无 /clash 或 /singbox 后缀。A 校验证书并读取对应的首个节点，不保存来源 URL。按 IP 更新，保留其他节点。每次导入是一次快照，B、C 改端口或重置后需重新加入。手机和 NAS 刷新 A 的订阅即可。
 

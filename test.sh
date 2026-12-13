@@ -160,6 +160,13 @@ node_status | grep '剩余'
 qrencode() { cat; }
 for mode in clash singbox sub link; do [[ $(qr "$mode") == "$(address "$mode")" ]]; done
 [[ $(info | grep -c https) == 3 ]]
+summary=$(show_node)
+[[ $summary == *"$(address link)"* && $summary == *"$(address singbox)"* ]]
+[[ $(grep -Fc "$(address clash)" <<< "$summary") == 2 ]]
+[[ $(tail -1 <<< "$summary") == "xray-node add '$(address sub)'" ]]
+qrencode() { return 1; }
+[[ $(show_node 2>/dev/null | tail -1) == "xray-node add '$(address sub)'" ]]
+echo 'Install summary and QR fallback passed'
 # Redirect every absolute deletion path to disposable fixtures.
 mkdir -p sandbox/{units,bin,node}
 touch sandbox/units/{xray-node.service,xray-sub.service,xray-renew.service,xray-renew.timer,unrelated}
