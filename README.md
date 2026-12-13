@@ -1,6 +1,6 @@
 # xray-node
 
-适用于独立的 Debian 12 或 Ubuntu 24.04 服务器，需 Python 3、systemd、固定公网 IPv4、amd64 或 arm64。预留 TCP 80 给证书验证、自选端口（默认 443）给 VLESS TLS、8自选端口（默认 443）给 HTTPS 订阅。先确认没有旧服务占用这些端口。脚本不会修改防火墙。
+适用于独立的 Debian 12 或 Ubuntu 24.04 服务器，需 Python 3、systemd、固定公网 IPv4、amd64 或 arm64。预留 TCP 80 给证书验证、8443 给 HTTPS 订阅，VLESS TLS 默认随机选取一个空闲 TCP 端口（49152–65535）。先确认没有旧服务占用这些端口。脚本不会修改防火墙。
 
 ## Debian 12 一键安装
 
@@ -9,6 +9,8 @@
 ```bash
 f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/main/node.sh -o "$f" && bash "$f" install && rm -f "$f"
 ```
+
+安装结束会显示实际端口，只需放行选中的端口和 80、8443，无需开放整个范围。重启或续期不会改变端口。指定端口不可用时安装会停止。
 
 自定义 VLESS 入站端口（示例 23456），请在防火墙和安全组放行所选 TCP 端口。80 和 8443 仍需保留。若 443 不用于其他服务，无需放行。
 

@@ -7,6 +7,29 @@ validate_port() {
   [[ $1 =~ ^[1-9][0-9]{0,4}$ && $1 -le 65535 && $1 != 80 && $1 != 8443 ]] ||
     { echo 'VLESS 端口须为 1–65535，不能使用 80 或 8443' >&2; return 1; }
 }
+select_vless_port() {
+  if [[ -n ${1:-} ]]; then
+    validate_port "$1" || return 1
+  fi
+  python3 - "${1:-}" <<'PY'
+import random, socket, sys
+requested = sys.argv[1]
+ports = [int(requested)] if requested else list(range(49152, 65536))
+random.SystemRandom().shuffle(ports)
+for port in ports:
+    with socket.socket() as sock:
+        try:
+            sock.bind(('', port))
+        except OSError as error:
+            if requested:
+                sys.exit(f"指定的 TCP 端口 {port} 不可用，{error}")
+            continue
+        print(port)
+        break
+else:
+    sys.exit("找不到空闲的高位 TCP 端口")
+PY
+}
 change_port() {
   validate_port "$1"
   python3 - "$1" <<'PY'
@@ -67,7 +90,7 @@ print('VLESS TCP', port, '请刷新订阅')
 PY
 }
 render() {
-  local ip=$1 id=$2 token=$3 port=${4:-443}
+  local ip=$1 id=$2 token=$3 port=${4:?missing VLESS port}
   mkdir -p web
   echo "vless://$id@$ip:$port?encryption=none&security=tls&type=tcp#$ip" > link
   echo "https://$ip:8443/$token" > sub
@@ -163,18 +186,18 @@ case ${1:-} in
 esac
 [[ $EUID == 0 && ! -e $base ]] || { echo 'Requires root and unused /opt/xray-node'; exit 1; }
 shift
-port=443
+requested_port=
 if [[ ${1:-} == --port ]]; then
-  port=${2:?缺少端口号}
-  validate_port "$port"
+  requested_port=${2:?缺少端口号}
   shift 2
 fi
 [[ $# -le 2 ]] || exit 2
+port=$(select_vless_port "$requested_port")
 install_options "$@"
 echo "公网 IPv4: $ip"
-python3 - "$port" <<'PY'
-import socket, sys
-for port in (80,int(sys.argv[1]),8443):
+python3 - <<'PY'
+import socket
+for port in (80,8443):
     with socket.socket() as s: s.bind(("",port))
 PY
 case $(uname -m) in
@@ -296,4 +319,5 @@ systemctl daemon-reload
 systemctl enable xray-node xray-sub
 systemctl enable --now xray-renew.timer
 xray-node renew
+echo "VLESS TCP $port，请在防火墙和安全组放行 TCP 80、8443、$port"
 cat sub
