@@ -103,6 +103,59 @@ render() {
 "outbounds":[{"protocol":"freedom"}]}
 JSON
 }
+join_command() {
+  python3 - "$base/sub" "${1:-22}" <<'PY'
+import ipaddress, pathlib, sys, urllib.parse
+ip = ipaddress.IPv4Address(urllib.parse.urlsplit(pathlib.Path(sys.argv[1]).read_text().strip()).hostname)
+if not sys.argv[2].isascii() or not sys.argv[2].isdigit() or not 1 <= int(sys.argv[2]) <= 65535:
+    sys.exit("SSH 端口无效")
+print(f'xray-node link | ssh -T -p {int(sys.argv[2])} root@{ip} /usr/local/bin/xray-node add')
+PY
+}
+add_node() {
+  local incoming
+  if [[ -t 0 ]]; then
+    read -rsp '粘贴一个 vless:// 链接并回车（隐藏输入） ' incoming || return 1
+    echo
+  else
+    IFS= read -r incoming || [[ -n $incoming ]] || return 1
+  fi
+  printf '%s\n' "$incoming" | python3 -c '
+import base64, fcntl, ipaddress, os, re, sys, tempfile, uuid
+from pathlib import Path
+
+def parse(line):
+    match = re.fullmatch(r"vless://([a-f0-9-]{36})@([0-9.]+):([1-9][0-9]{0,4})\?encryption=none&security=tls&type=tcp#\2", line)
+    try:
+        if match and int(match[3]) <= 65535 and str(uuid.UUID(match[1])) == match[1]:
+            return str(ipaddress.IPv4Address(match[2]))
+    except ValueError:
+        pass
+    sys.exit("无效节点，请使用 xray-node link 输出的单节点链接")
+
+line = sys.stdin.read().strip()
+ip = parse(line)
+with open(".join.lock","a") as lock:
+    fcntl.flock(lock,fcntl.LOCK_EX)
+    local = Path("link").read_text().strip()
+    if ip == parse(local):
+        sys.exit("不能覆盖本机节点")
+    feed = Path("web") / Path(Path("sub").read_text().strip()).name
+    lines = base64.b64decode(feed.read_bytes(),validate=True).decode().splitlines()
+    nodes = {parse(entry):entry for entry in lines}
+    if not lines or lines[0] != local or len(nodes) != len(lines):
+        sys.exit("已有订阅不一致，未修改")
+    action = "更新" if ip in nodes else "加入"
+    nodes[ip] = line
+    body = base64.b64encode(("\n".join(nodes.values())+"\n").encode())
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        staged = Path(tmp)/"subscription"
+        staged.write_bytes(body)
+        staged.chmod(0o644)
+        os.replace(staged,feed)
+    print(f"已{action} {ip}，共 {len(nodes)} 个节点，请刷新订阅")
+'
+}
 merge() (
   local token tmp
   token=$(basename "$(cat sub)")
@@ -286,6 +339,8 @@ case ${1:-} in
  reset) cd "$base"; reset_credentials; info; exit ;;
  uninstall) uninstall_node "${2:-}"; exit ;;
  port) cd "$base"; change_port "${2:?用法 xray-node port 23456}"; exit ;;
+ join) join_command "${2:-22}"; exit ;;
+ add) cd "$base"; add_node; exit ;;
  merge)
   cd "$base"
   if [[ -t 0 ]]; then
@@ -313,7 +368,7 @@ case ${1:-} in
   fi
   exit ;;
  install) ;;
- *) echo 'Usage: node.sh install [--port N] [IPv4] [email] | link | sub | clash | singbox | merge | info | qr | status | reset | port N | upgrade | uninstall'; exit 2 ;;
+ *) echo 'Usage: node.sh install [--port N] [IPv4] [email] | link | sub | clash | singbox | join [SSH_PORT] | add | merge | info | qr | status | reset | port N | upgrade | uninstall'; exit 2 ;;
 esac
 [[ $EUID == 0 && ! -e $base ]] || { echo 'Requires root and unused /opt/xray-node'; exit 1; }
 shift

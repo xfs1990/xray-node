@@ -47,7 +47,19 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/ma
 
 二维码包含访问凭据，请勿分享截图。扫码导入需要客户端支持对应格式。
 
-## 合并三台节点
+## 逐台加入订阅（推荐）
+
+在保存订阅的 A 上升级管理脚本后，运行 `xray-node join`。如果 A 的 SSH 端口是 2222，就运行 `xray-node join 2222`。把输出的同一行命令分别复制到 B、C 的 root 终端执行。B、C 只需要已有的 `xray-node link` 命令。每次加入后刷新 A 的订阅，无需重启。
+
+命令通过 SSH 标准输入发送本机链接，不包含 UUID 或订阅密钥。仅在可信的 B、C 已能以 root 身份 SSH 登录 A 时使用，首次连接先核对主机指纹。不要为此开放 root 登录或把私钥复制到其他节点。如果平时只从自己的电脑管理 VPS，可以从本机执行以下命令（替换 SSH 别名）。
+
+```bash
+ssh B /usr/local/bin/xray-node link | ssh A /usr/local/bin/xray-node add
+```
+
+也可以在 A 执行 `xray-node add`，手动粘贴一条 B 或 C 的 `xray-node link` 输出。按 IPv4 追加或更新，不允许覆盖 A 本机。外部节点改端口或重置后重新加入一次即可。节点更换 IP 时建议用下面的全量合并移除旧记录。
+
+## 全量合并三台节点
 
 1. 选一台可信节点 A 保存订阅。若 A 的旧地址已泄露，先执行 `xray-node reset`。
 2. 在 B、C 分别运行 `xray-node link`，各取一条完整的 vless:// 链接。
