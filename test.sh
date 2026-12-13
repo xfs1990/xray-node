@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source ./node.sh
+dir=$(mktemp -d)
+sed -n "/^cat > serve.py/,/^PY$/p" node.sh | sed '1d;$d;s/0.0.0.0/127.0.0.1/' > "$dir/serve.py"
+cd "$dir"
+trap 'if [[ -n ${pid:-} ]]; then kill "$pid"; fi; rm -rf "$dir"' EXIT
+render 192.0.2.1 12345678-1234-1234-1234-123456789abc secret
+(sed 's/192.0.2.1/192.0.2.2/g;s/192.0.2.2/192.0.2.2/g' link; sed 's/192.0.2.1/192.0.2.3/g' link) | (merge)
+openssl req -new -x509 -nodes -newkey rsa:2048 -subj /CN=localhost -keyout privkey.pem -out fullchain.pem 2>/dev/null
+python3 serve.py &
+pid=$!
+sleep 1
+curl --noproxy '*' -kfsS https://127.0.0.1:8443/secret | python3 -c 'import base64,sys,json; assert len(set(base64.b64decode(sys.stdin.read()).splitlines()))==3; assert json.load(open("config.json"))["inbounds"][0]["streamSettings"]["security"]=="tls"'
+[[ $(curl --noproxy '*' -ks -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/wrong) == 404 ]]
+echo PASS

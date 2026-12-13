@@ -1,13 +1,17 @@
 # xray-node
 
-## 233boy/Xray 安装入口静态审查
+适用于独立的 Debian 12 或 Ubuntu 24.04 服务器，需 Python 3、systemd、固定公网 IPv4、amd64 或 arm64。预留 TCP 80 给证书验证、443 给 VLESS TLS、8443 给 HTTPS 订阅。先确认没有旧服务占用这些端口。脚本不会修改防火墙。
 
-审查对象为 [install.sh](https://github.com/233boy/Xray/blob/66e04223735ba551762fa08cf46dce57827bc6c6/install.sh)。运行 `bash review.sh` 可复查固定版本，脚本只读取源码。
+将 node.sh 复制到每台服务器。确认接受 Let's Encrypt 服务条款后，将下方示例地址和邮箱替换成自己的再执行。安装会创建系统用户、安装依赖和启用服务，末尾输出订阅 URL。
 
-**建议暂缓在生产机运行默认在线安装。** 第 35 行要求 root，第 115 行关闭 wget 证书验证。第 183–206 行下载核心、管理脚本包和按需安装的 jq，下载成功就移动文件，未见签名或可信摘要验证。第 413 行附近解压管理包，第 109、444–453 行通过 shell 加载其中的 systemd.sh 和 core.sh。下载内容若遭替换，替换后的代码可能取得 root 权限。
+    sudo bash node.sh install 你的公网IPv4 你的邮箱
 
-管理包使用 latest，固定安装入口仍无法锁定实际运行的代码。建议保留 TLS 校验，锁定所有组件版本，解压前根据独立可信来源核验签名或摘要，校验失败立即退出。复查脚本中的摘要仅用于确认审查样本一致。
+查看订阅用 sudo xray-node sub，查看单节点用 sudo xray-node link。链接等同于密码。客户端需支持 Base64 格式的 VLESS URI 列表，开启 TLS 和证书验证。
 
-安装还会追加 /root/.bashrc、创建命令软链接、设置服务并调用 add hy2。已有 3X-UI 的机器应先核对服务、端口和配置归属。
+可选合并。在本机配置好三台服务器的 SSH 别名 A、B、C 和免交互 sudo 后执行以下一行。A 会保存所有节点凭据，更新节点后需重新合并。
 
-本次未执行安装，未审查发布包、二进制或全部子脚本。上述风险不能证明存在后门。
+    b=$(ssh B sudo -n xray-node link) && c=$(ssh C sudo -n xray-node link) && printf '%s\n' "$b" "$c" | ssh A sudo -n xray-node merge
+
+每 6 小时检查续期，证书变化时重启两个服务，连接会短暂中断。查看状态用 systemctl status xray-node xray-sub xray-renew.timer 和 journalctl -u xray-renew。上线后用 curl -fsS 检查订阅地址，勿关闭证书验证。检查 443 用 openssl s_client -connect IP:443 -verify_ip IP -verify_return_error，替换两处 IP。
+
+本地测试用 bash test.sh。历史安装脚本审查见 [AUDIT.md](AUDIT.md)。
