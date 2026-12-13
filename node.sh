@@ -29,6 +29,46 @@ merge() (
   mv "$tmp.out" "web/$token"
   cat sub
 )
+valid_ipv4() {
+  python3 - "$1" <<'PY'
+import ipaddress, sys
+try:
+    ip = ipaddress.IPv4Address(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if ip.is_global and not ip.is_multicast and not ip.is_reserved else 1)
+PY
+}
+route_ipv4() {
+  python3 - <<'PY'
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.connect(("1.1.1.1", 443))
+    print(sock.getsockname()[0])
+PY
+}
+install_options() {
+  ip=${1:-}
+  local email=${2:-} url
+  if [[ $ip == *@* && $# == 1 ]]; then
+    email=$ip
+    ip=
+  fi
+  if [[ -z $ip ]]; then
+    ip=$(route_ipv4 2>/dev/null) || ip=
+    if ! valid_ipv4 "$ip"; then
+      for url in https://api.ipify.org https://checkip.amazonaws.com; do
+        ip=$(curl -q -4fsS --noproxy '*' --max-time 8 "$url") || { ip=; continue; }
+        valid_ipv4 "$ip" && break
+      done
+    fi
+  fi
+  valid_ipv4 "$ip" || { echo '无法确定公网 IPv4，请指定 install 公网IPv4' >&2; return 1; }
+  contact=(--register-unsafely-without-email)
+  if [[ -n $email ]]; then
+    contact=(-m "$email")
+  fi
+}
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 case ${1:-} in
  clash|singbox) echo "$(cat "$base/sub")/$1"; exit ;;
@@ -49,15 +89,15 @@ case ${1:-} in
   fi
   exit ;;
  install) ;;
- *) echo 'Usage: node.sh install IPv4 email | link | sub | merge'; exit 2 ;;
+ *) echo 'Usage: node.sh install [IPv4] [email] | link | sub | clash | singbox | merge'; exit 2 ;;
 esac
-ip=${2:?IPv4 required}
-email=${3:?email required}
 [[ $EUID == 0 && ! -e $base ]] || { echo 'Requires root and unused /opt/xray-node'; exit 1; }
-python3 - "$ip" <<'PY'
-import ipaddress,sys,socket
-ip=ipaddress.IPv4Address(sys.argv[1])
-if not ip.is_global or ip.is_multicast: sys.exit("Public IPv4 required")
+shift
+[[ $# -le 2 ]] || exit 2
+install_options "$@"
+echo "公网 IPv4: $ip"
+python3 - <<'PY'
+import socket
 for port in (80,443,8443):
     with socket.socket() as s: s.bind(("",port))
 PY
@@ -67,6 +107,7 @@ case $(uname -m) in
  *) exit 2 ;;
 esac
 umask 022
+export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y python3-venv curl unzip ca-certificates openssl
 umask 077
@@ -78,7 +119,7 @@ mkdir -m 700 "$base"
 trap 'rm -rf "$work"; rm -rf "$base/venv"; rmdir "$base"' EXIT
 python3 -m venv "$base/venv"
 "$base/venv/bin/pip" install 'certbot>=5.4,<6'
-"$base/venv/bin/certbot" certonly --standalone --preferred-profile shortlived --ip-address "$ip" --cert-name xray-node --agree-tos -m "$email" -n
+"$base/venv/bin/certbot" certonly --standalone --preferred-profile shortlived --ip-address "$ip" --cert-name xray-node --agree-tos "${contact[@]}" -n
 trap 'rm -rf "$work"' EXIT
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin xraynode
 install -d -m 750 -g xraynode "$base"

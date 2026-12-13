@@ -16,3 +16,17 @@ curl --noproxy '*' -kfsS https://127.0.0.1:8443/secret | python3 -c 'import base
 echo PASS
 curl --noproxy '*' -kfsS https://127.0.0.1:8443/secret/clash | python3 -c 'import json,sys; p=json.load(sys.stdin)["proxies"]; assert len(p)==3 and all(i["tls"] and not i["skip-cert-verify"] for i in p)'
 curl --noproxy '*' -kfsS https://127.0.0.1:8443/secret/singbox | python3 -c 'import json,sys; p=json.load(sys.stdin)["outbounds"]; assert len(p)==4 and all(i["tls"]["enabled"] for i in p[1:])'
+route_ipv4() { echo 8.8.8.8; }
+install_options
+[[ $ip == 8.8.8.8 && ${contact[0]} == --register-unsafely-without-email ]]
+install_options test@example.org
+[[ $ip == 8.8.8.8 && ${contact[*]} == '-m test@example.org' ]]
+install_options 1.1.1.1 test@example.org
+[[ $ip == 1.1.1.1 && ${contact[*]} == '-m test@example.org' ]]
+route_ipv4() { echo 10.0.0.1; }
+curl() { [[ $* == *ipify* ]] && echo invalid || echo 9.9.9.9; }
+install_options
+[[ $ip == 9.9.9.9 ]]
+curl() { return 1; }
+if install_options 2>/dev/null || install_options 127.0.0.1 2>/dev/null; then exit 1; fi
+echo 'IP and email tests passed'
