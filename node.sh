@@ -103,22 +103,82 @@ render() {
 "outbounds":[{"protocol":"freedom"}]}
 JSON
 }
-join_command() {
-  python3 - "$base/sub" "${1:-22}" <<'PY'
-import ipaddress, pathlib, sys, urllib.parse
-ip = ipaddress.IPv4Address(urllib.parse.urlsplit(pathlib.Path(sys.argv[1]).read_text().strip()).hostname)
-if not sys.argv[2].isascii() or not sys.argv[2].isdigit() or not 1 <= int(sys.argv[2]) <= 65535:
-    sys.exit("SSH 端口无效")
-print(f'xray-node link | ssh -T -p {int(sys.argv[2])} root@{ip} /usr/local/bin/xray-node add')
+join_code() {
+  "$base/venv/bin/python" - "$base" "$@" <<'PY'
+import base64, os, secrets, sys, tempfile, time
+from pathlib import Path
+from cryptography.hazmat.primitives import hashes, serialization as ser
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.exceptions import InvalidTag
+
+root = Path(sys.argv[1])
+keyfile = root/'join.key'
+mode = sys.argv[2]
+label = b'xnode://v1/'
+def encode(data):
+    return base64.urlsafe_b64encode(data).decode().rstrip('=')
+def decode(text):
+    if not 0 < len(text) <= 512:
+        raise ValueError
+    data = base64.urlsafe_b64decode(text+'='*(-len(text)%4))
+    if encode(data) != text:
+        raise ValueError
+    return data
+def public(key):
+    return key.public_key().public_bytes(ser.Encoding.Raw,ser.PublicFormat.Raw)
+def cipher(key,peer,sender,recipient):
+    shared = key.exchange(X25519PublicKey.from_public_bytes(peer))
+    return AESGCM(HKDF(algorithm=hashes.SHA256(),length=32,salt=None,
+                       info=label+sender+recipient).derive(shared))
+if mode == 'join':
+    if not keyfile.exists():
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            staged = Path(tmp)/'private'
+            staged.write_bytes(secrets.token_bytes(32))
+            staged.chmod(0o600)
+            try:
+                os.link(staged,keyfile)
+            except FileExistsError:
+                pass
+    print('xray-node pack '+encode(public(X25519PrivateKey.from_private_bytes(keyfile.read_bytes()))))
+    sys.exit()
+try:
+    arg = sys.argv[3]
+    if mode == 'pack':
+        recipient = decode(arg)
+        key = X25519PrivateKey.generate()
+        sender = public(key)
+        nonce = secrets.token_bytes(12)
+        data = int(time.time()).to_bytes(8,'big')+(root/'link').read_bytes().strip()
+        encrypted = cipher(key,recipient,sender,recipient).encrypt(nonce,data,label)
+        print(label.decode()+encode(sender+nonce+encrypted))
+    elif mode == 'open':
+        if not arg.startswith(label.decode()) or not keyfile.exists():
+            raise ValueError
+        raw = decode(arg[len(label):])
+        key = X25519PrivateKey.from_private_bytes(keyfile.read_bytes())
+        plain = cipher(key,raw[:32],raw[:32],public(key)).decrypt(raw[32:44],raw[44:],label)
+        if not -300 <= time.time()-int.from_bytes(plain[:8],'big') <= 3600:
+            sys.exit('加入码过期或时钟有偏差，请重新生成')
+        print(plain[8:].decode('ascii'))
+except (IndexError,ValueError,InvalidTag):
+    sys.exit('加入码或公钥无效，请使用对应节点生成的完整内容')
 PY
 }
 add_node() {
   local incoming
-  if [[ -t 0 ]]; then
-    read -rsp '粘贴一个 vless:// 链接并回车（隐藏输入） ' incoming || return 1
+  if [[ $# == 1 ]]; then
+    incoming=$1
+  elif [[ -t 0 ]]; then
+    read -rsp '粘贴其他节点的通用 HTTPS 订阅地址或 xnode:// 加入码并回车（隐藏输入） ' incoming || return 1
     echo
   else
     IFS= read -r incoming || [[ -n $incoming ]] || return 1
+  fi
+  if [[ $incoming == xnode://* ]]; then
+    incoming=$(join_code open "$incoming") || return 1
   fi
   printf '%s\n' "$incoming" | python3 -c '
 import base64, fcntl, ipaddress, os, re, sys, tempfile, uuid
@@ -133,7 +193,40 @@ def parse(line):
         pass
     sys.exit("无效节点，请使用 xray-node link 输出的单节点链接")
 
+def fetch_node(url):
+    import http.client, ssl
+    match = re.fullmatch(r"https://([0-9.]+):8443/([a-f0-9]{64})/?",url)
+    if not match:
+        sys.exit("请复制完整的通用订阅地址，不带 /clash 或 /singbox")
+    try:
+        host = ipaddress.IPv4Address(match[1])
+        if not host.is_global or host.is_multicast or host.is_reserved:
+            sys.exit("仅支持公网 IPv4")
+        if str(host) == parse(Path("link").read_text().strip()):
+            sys.exit("请使用其他节点的订阅地址")
+        conn = http.client.HTTPSConnection(str(host),8443,timeout=12,context=ssl.create_default_context())
+        try:
+            conn.request("GET","/"+match[2])
+            response = conn.getresponse()
+            if response.status != 200:
+                sys.exit(f"读取订阅失败，HTTP {response.status}")
+            body = response.read(65537)
+        finally:
+            conn.close()
+        if len(body)>65536:
+            sys.exit("订阅过大")
+        entries = base64.b64decode(body.strip(),validate=True).decode("ascii").splitlines()
+        if not entries or parse(entries[0]) != str(host):
+            sys.exit("订阅首节点和地址不匹配")
+        return entries[0]
+    except ssl.SSLError:
+        sys.exit("TLS 校验失败，请检查来源节点的 IP 证书")
+    except (OSError,http.client.HTTPException,ValueError):
+        sys.exit("订阅不可达或格式无效，请检查地址、8443 端口和通用订阅内容")
+
 line = sys.stdin.read().strip()
+if line.startswith("https://"):
+    line = fetch_node(line)
 ip = parse(line)
 with open(".join.lock","a") as lock:
     fcntl.flock(lock,fcntl.LOCK_EX)
@@ -339,8 +432,9 @@ case ${1:-} in
  reset) cd "$base"; reset_credentials; info; exit ;;
  uninstall) uninstall_node "${2:-}"; exit ;;
  port) cd "$base"; change_port "${2:?用法 xray-node port 23456}"; exit ;;
- join) join_command "${2:-22}"; exit ;;
- add) cd "$base"; add_node; exit ;;
+ join) join_code join; exit ;;
+ pack) join_code pack "${2:?需要 A 的公钥}"; exit ;;
+ add) cd "$base"; shift; [[ $# -le 1 ]] || exit 2; add_node "$@"; exit ;;
  merge)
   cd "$base"
   if [[ -t 0 ]]; then
@@ -368,7 +462,7 @@ case ${1:-} in
   fi
   exit ;;
  install) ;;
- *) echo 'Usage: node.sh install [--port N] [IPv4] [email] | link | sub | clash | singbox | join [SSH_PORT] | add | merge | info | qr | status | reset | port N | upgrade | uninstall'; exit 2 ;;
+ *) echo 'Usage: node.sh install [--port N] [IPv4] [email] | link | sub | clash | singbox | join | pack PUBLIC_KEY | add [URL|CODE] | merge | info | qr | status | reset | port N | upgrade | uninstall'; exit 2 ;;
 esac
 [[ $EUID == 0 && ! -e $base ]] || { echo 'Requires root and unused /opt/xray-node'; exit 1; }
 shift

@@ -86,23 +86,55 @@ MOCK
 chmod +x systemctl
 render 192.0.2.1 12345678-1234-1234-1234-123456789abc secret 23456
 (sed 's/192.0.2.1/192.0.2.2/g' link; sed 's/192.0.2.1/192.0.2.3/g' link) | merge >/dev/null
-# Run the generated command with a local SSH stand-in.
+# Two independent senders, one recipient, no network.
 base=$PWD
-command_line=$(join_command 2222)
-[[ $command_line == 'xray-node link | ssh -T -p 2222 root@192.0.2.1 /usr/local/bin/xray-node add' ]]
-if join_command '22;exit' 2>/dev/null; then exit 1; fi
+mkdir -p venv/bin B C
+printf '#!/bin/sh\nexec python3 "$@"\n' > venv/bin/python
+chmod +x venv/bin/python
+ln -s ../venv B/venv
+ln -s ../venv C/venv
+invite=$(join_code join)
+[[ $invite == "xray-node pack "* && $(join_code join) == "$invite" ]]
+pub=${invite##* }
 merge </dev/null >/dev/null
-xray-node() { sed "s/192.0.2.1/$remote/g" link; }
-ssh() { [[ $* == '-T -p 2222 root@192.0.2.1 /usr/local/bin/xray-node add' ]] && add_node; }
-remote=192.0.2.2
-eval "$command_line"
-remote=192.0.2.3
-eval "$command_line"
-sed 's/192.0.2.1/192.0.2.2/g;s/:23456?/:32345?/' link | add_node
+sed 's/192.0.2.1/192.0.2.2/g' link > B/link
+sed 's/192.0.2.1/192.0.2.3/g' link > C/link
+code=$(base="$PWD/B" join_code pack "$pub")
+[[ $code == xnode://v1/* && $code != *192.0.2* ]]
+add_node "$code"
+base="$PWD/C" join_code pack "$pub" | add_node
+if base="$PWD/B" join_code join >/dev/null && base="$PWD/B" join_code open "$code" 2>/dev/null; then exit 1; fi
+if add_node "${code}A" 2>/dev/null; then exit 1; fi
+sed 's/192.0.2.1/192.0.2.2/g;s/:23456?/:32345?/' link > B/link
+base="$PWD/B" join_code pack "$pub" | add_node
 python3 -c 'import base64; d=base64.b64decode(open("web/secret","rb").read()).splitlines(); assert len(d)==3 and b"192.0.2.2:32345" in d[1] and b"192.0.2.3:23456" in d[2]'
 cp web/secret saved
-if add_node <link 2>/dev/null || add_node <<< invalid 2>/dev/null; then exit 1; fi
+if add_node "$(join_code pack "$pub")" 2>/dev/null || add_node <<< invalid 2>/dev/null; then exit 1; fi
 cmp saved web/secret
+# Simulate a public HTTPS subscription without contacting a real node.
+mkdir mock
+cat > mock/sitecustomize.py <<'PY'
+import http.client,ssl,base64
+class Remote:
+    def __init__(self,host,port,timeout,context):
+        assert host=="8.8.8.8" and port==8443 and context.check_hostname and context.verify_mode==ssl.CERT_REQUIRED
+    def request(self,method,path):
+        assert method=="GET"
+        self.status = 200 if path=="/"+"a"*64 else 302
+    def getresponse(self): return self
+    def read(self,n):
+        return base64.b64encode(open("link","rb").read().replace(b"192.0.2.1",b"8.8.8.8")+open("B/link","rb").read())
+    def close(self): pass
+http.client.HTTPSConnection=Remote
+PY
+url=https://8.8.8.8:8443/$(printf 'a%.0s' {1..64})
+PYTHONPATH="$PWD/mock" add_node "$url"
+PYTHONPATH="$PWD/mock" add_node <<< "$url"
+python3 -c 'import base64; d=base64.b64decode(open("web/secret","rb").read()).splitlines(); assert len(d)==4 and b"8.8.8.8" in d[-1]'
+for bad in "$url/clash" "${url%a}b" "${url/8.8.8.8/127.0.0.1}"; do
+  if PYTHONPATH="$PWD/mock" add_node "$bad" 2>/dev/null; then exit 1; fi
+done
+cp saved web/secret
 cp web/secret previous
 touch fail
 if (reset_credentials) 2>/dev/null; then exit 1; fi

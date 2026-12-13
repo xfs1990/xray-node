@@ -49,15 +49,11 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/xfs1990/xray-node/ma
 
 ## 逐台加入订阅（推荐）
 
-在保存订阅的 A 上升级管理脚本后，运行 `xray-node join`。如果 A 的 SSH 端口是 2222，就运行 `xray-node join 2222`。把输出的同一行命令分别复制到 B、C 的 root 终端执行。B、C 只需要已有的 `xray-node link` 命令。每次加入后刷新 A 的订阅，无需重启。
+只需升级保存订阅的 A。在 B 和 C 分别运行 `xray-node sub` 获取完整通用地址。在 A 运行 `xray-node add`，粘贴 B 的地址后回车，输入时不回显。再运行一次加入 C。也支持 `xray-node add '完整通用地址'`，但地址可能留在命令历史里。
 
-命令通过 SSH 标准输入发送本机链接，不包含 UUID 或订阅密钥。仅在可信的 B、C 已能以 root 身份 SSH 登录 A 时使用，首次连接先核对主机指纹。不要为此开放 root 登录或把私钥复制到其他节点。如果平时只从自己的电脑管理 VPS，可以从本机执行以下命令（替换 SSH 别名）。
+仅支持本项目的 HTTPS 公网 IPv4 地址，端口 8443，路径为 64 位十六进制密钥，无 /clash 或 /singbox 后缀。A 校验证书并读取对应的首个节点，不保存来源 URL。按 IP 更新，保留其他节点。每次导入是一次快照，B、C 改端口或重置后需重新加入。手机和 NAS 刷新 A 的订阅即可。
 
-```bash
-ssh B /usr/local/bin/xray-node link | ssh A /usr/local/bin/xray-node add
-```
-
-也可以在 A 执行 `xray-node add`，手动粘贴一条 B 或 C 的 `xray-node link` 输出。按 IPv4 追加或更新，不允许覆盖 A 本机。外部节点改端口或重置后重新加入一次即可。节点更换 IP 时建议用下面的全量合并移除旧记录。
+若 A 无法访问来源节点的 8443，可在三台都升级后使用离线加入码。在 A 运行 `xray-node join`，复制输出的公钥命令到 B 或 C 执行，将生成的 xnode:// 加入码粘贴到 A 的 `xray-node add` 提示中。一小时内有效，仅使用自己可信设备生成的码，公钥加密不认证发送者。
 
 ## 全量合并三台节点
 
@@ -67,10 +63,6 @@ ssh B /usr/local/bin/xray-node link | ssh A /usr/local/bin/xray-node add
 4. 在 A 用 `xray-node status` 确认节点数为 3。手机导入 A 的 Clash 地址，NAS 使用 A 的 sing-box 地址。已订阅 A 且地址未变时刷新即可。
 
 A 保存三个节点的凭据，客户端直接连接所选节点。B 或 C 改端口或重置后，需要重新合并。如果曾泄露合并订阅的内容，三台都要重置。仅支持本脚本生成的不同 IPv4 节点。
-
-也可以用 SSH 自动合并。在本机配置好三台服务器的 SSH 别名 A、B、C 和免交互 sudo 后执行以下一行。A 会保存所有节点凭据，更新节点后需重新合并。
-
-    b=$(ssh B sudo -n xray-node link) && c=$(ssh C sudo -n xray-node link) && printf '%s\n' "$b" "$c" | ssh A sudo -n xray-node merge
 
 每 6 小时检查续期，证书变化时重启两个服务，连接会短暂中断。查看状态用 systemctl status xray-node xray-sub xray-renew.timer 和 journalctl -u xray-renew。上线后用 curl -fsS 检查订阅地址，勿关闭证书验证。检查 TLS 用 openssl s_client -connect IP:PORT -verify_ip IP -verify_return_error，替换 IP 和 PORT。
 
